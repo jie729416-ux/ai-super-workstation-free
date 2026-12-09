@@ -147,11 +147,9 @@ public class MainActivity extends Activity {
 
         JSONObject body = new JSONObject();
         body.put("contents", contents);
-
         byte[] payload = body.toString().getBytes(StandardCharsets.UTF_8);
-        IOException lastIo = null;
 
-        // A single fresh-connection retry handles transient socket interruption.
+        IOException lastIo = null;
         for (int attempt = 0; attempt < 2; attempt++) {
             HttpURLConnection connection = null;
             try {
@@ -191,8 +189,8 @@ public class MainActivity extends Activity {
                 JSONArray candidates = response.optJSONArray("candidates");
                 if (candidates != null && candidates.length() > 0) {
                     JSONObject candidate = candidates.optJSONObject(0);
-                    JSONObject candidateContent = candidate == null ? null : candidate.optJSONObject("content");
-                    JSONArray responseParts = candidateContent == null ? null : candidateContent.optJSONArray("parts");
+                    JSONObject responseContent = candidate == null ? null : candidate.optJSONObject("content");
+                    JSONArray responseParts = responseContent == null ? null : responseContent.optJSONArray("parts");
                     StringBuilder answer = new StringBuilder();
                     if (responseParts != null) {
                         for (int i = 0; i < responseParts.length(); i++) {
