@@ -4,7 +4,6 @@ import android.app.Activity;
 import android.os.Bundle;
 import android.graphics.Typeface;
 import android.view.Gravity;
-import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -18,6 +17,7 @@ import java.io.BufferedReader;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.io.IOException;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
@@ -132,62 +132,100 @@ public class MainActivity extends Activity {
     }
 
     private String callGemini(String key, String task) throws Exception {
-        URL url = new URL("https://generativelanguage.googleapis.com/v1beta/interactions");
-        HttpURLConnection connection = (HttpURLConnection) url.openConnection();
-        connection.setRequestMethod("POST");
-        connection.setConnectTimeout(20000);
-        connection.setReadTimeout(60000);
-        connection.setDoOutput(true);
-        connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-        connection.setRequestProperty("x-goog-api-key", key);
+        String prompt = "你是 AI 超级工作台的任务规划助手。请用简体中文回答。把用户任务拆解为清晰、可执行的步骤，并列出所需材料、优先级和完成检查标准。不要声称已经替用户执行了任何外部操作。\n\n用户任务：" + task;
+
+        JSONObject part = new JSONObject();
+        part.put("text", prompt);
+        JSONArray parts = new JSONArray();
+        parts.put(part);
+
+        JSONObject content = new JSONObject();
+        content.put("role", "user");
+        content.put("parts", parts);
+        JSONArray contents = new JSONArray();
+        contents.put(content);
 
         JSONObject body = new JSONObject();
-        body.put("model", "gemini-3.8-flash");
-        body.put("input", "你是 AI 超级工作台的任务规划助手。请用简体中文回答。把用户任务拆解为清晰、可执行的步骤，并列出所需材料、优先级和完成检查标准。不要声称已经替用户执行了任何外部操作。\n\n用户任务：" + task);
+        body.put("contents", contents);
 
         byte[] payload = body.toString().getBytes(StandardCharsets.UTF_8);
-        try (OutputStream os = connection.getOutputStream()) {
-            os.write(payload);
-        }
+        IOException lastIo = null;
 
-        int code = connection.getResponseCode();
-        InputStream stream = (code >= 200 && code < 300)
-                ? connection.getInputStream() : connection.getErrorStream();
-        StringBuilder responseText = new StringBuilder();
-        try (BufferedReader reader = new BufferedReader(
-                new InputStreamReader(stream, StandardCharsets.UTF_8))) {
-            String line;
-            while ((line = reader.readLine()) != null) responseText.append(line);
-        } finally {
-            connection.disconnect();
-        }
+        // A single fresh-connection retry handles transient socket interruption.
+        for (int attempt = 0; attempt < 2; attempt++) {
+            HttpURLConnection connection = null;
+            try {
+                URL url = new URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent");
+                connection = (HttpURLConnection) url.openConnection();
+                connection.setRequestMethod("POST");
+                connection.setConnectTimeout(30000);
+                connection.setReadTimeout(120000);
+                connection.setUseCaches(false);
+                connection.setDoOutput(true);
+                connection.setRequestProperty("Connection", "close");
+                connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                connection.setRequestProperty("x-goog-api-key", key);
 
-        if (code < 200 || code >= 300) {
-            return "Gemini 返回错误（HTTP " + code + "）：\n" + responseText;
-        }
+                try (OutputStream os = connection.getOutputStream()) {
+                    os.write(payload);
+                    os.flush();
+                }
 
-        JSONObject response = new JSONObject(responseText.toString());
-        JSONArray steps = response.optJSONArray("steps");
-        StringBuilder answer = new StringBuilder();
-        if (steps != null) {
-            for (int i = 0; i < steps.length(); i++) {
-                JSONObject step = steps.optJSONObject(i);
-                if (step == null || !"model_output".equals(step.optString("type"))) continue;
-                JSONArray content = step.optJSONArray("content");
-                if (content == null) continue;
-                for (int j = 0; j < content.length(); j++) {
-                    JSONObject item = content.optJSONObject(j);
-                    if (item != null && "text".equals(item.optString("type"))) {
-                        if (answer.length() > 0) answer.append("\n");
-                        answer.append(item.optString("text"));
+                int code = connection.getResponseCode();
+                InputStream stream = (code >= 200 && code < 300)
+                        ? connection.getInputStream() : connection.getErrorStream();
+                StringBuilder responseText = new StringBuilder();
+                if (stream != null) {
+                    try (BufferedReader reader = new BufferedReader(
+                            new InputStreamReader(stream, StandardCharsets.UTF_8))) {
+                        String line;
+                        while ((line = reader.readLine()) != null) responseText.append(line);
                     }
                 }
+
+                if (code < 200 || code >= 300) {
+                    return "Gemini 返回错误（HTTP " + code + "）：\n" + responseText;
+                }
+
+                JSONObject response = new JSONObject(responseText.toString());
+                JSONArray candidates = response.optJSONArray("candidates");
+                if (candidates != null && candidates.length() > 0) {
+                    JSONObject candidate = candidates.optJSONObject(0);
+                    JSONObject candidateContent = candidate == null ? null : candidate.optJSONObject("content");
+                    JSONArray responseParts = candidateContent == null ? null : candidateContent.optJSONArray("parts");
+                    StringBuilder answer = new StringBuilder();
+                    if (responseParts != null) {
+                        for (int i = 0; i < responseParts.length(); i++) {
+                            JSONObject responsePart = responseParts.optJSONObject(i);
+                            if (responsePart != null) {
+                                String text = responsePart.optString("text", "");
+                                if (!text.isEmpty()) {
+                                    if (answer.length() > 0) answer.append("\n");
+                                    answer.append(text);
+                                }
+                            }
+                        }
+                    }
+                    if (answer.length() > 0) return "AI 任务计划：\n\n" + answer;
+                }
+
+                return "Gemini 已返回响应，但没有可显示的文本：\n" + responseText;
+            } catch (IOException e) {
+                lastIo = e;
+                if (attempt == 0) {
+                    try {
+                        Thread.sleep(1200);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                        throw new IOException("请求已中断，请重新尝试。", interrupted);
+                    }
+                }
+            } finally {
+                if (connection != null) connection.disconnect();
             }
         }
-        if (answer.length() == 0) {
-            answer.append("已收到 Gemini 响应，但没有找到文本内容。\n").append(responseText);
-        }
-        return "AI 任务计划：\n\n" + answer;
+
+        throw lastIo == null ? new IOException("网络连接中断，请稍后重试。") : lastIo;
     }
 
     private String safeMessage(Exception e) {
